@@ -1,0 +1,36 @@
+name: Build portable OfficeCleaner
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Build the portable executable
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          .\Build-Portable.ps1 -OutputPath (Join-Path $PWD.Path 'dist\OfficeCleaner.exe')
+      - name: Verify the GUI build
+        shell: pwsh
+        run: |
+          .\Verify-Portable.ps1 -Path .\dist\OfficeCleaner.exe
+      - name: Upload the unsigned executable
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: OfficeCleaner-unsigned
+          path: dist/OfficeCleaner.exe
+          if-no-files-found: error
