@@ -32,8 +32,13 @@ foreach ($url in 'https://example.invalid/?token=test','https://user@example.inv
 Assert-Refused 'Перенос строки в отпечатке отклонён' 'отпечаток' {
     & $publish -Sign -ApprovedSHA256 $sha -Thumbprint ($thumb + [char]10) -ExpectedSigner 'TEST' -TimestampUrl 'https://example.invalid'
 }
+$previousExit = $global:LASTEXITCODE
 Assert-Refused 'Неподписанный файл отклонён до запуска' 'Предварительная проверка не пройдена' {
     & $pilot -Path $exe -ExpectedSHA256 $sha -ExpectedThumbprint $thumb -ExpectedSigner 'TEST'
 }
+# The negative QA probe intentionally returns 1 for an unsigned executable.
+# Do not leak its status to CI once that precise expected outcome was checked.
+if ($global:LASTEXITCODE -ne 1) { throw 'Expected an explicit unsigned-file rejection (exit 1).' }
+$global:LASTEXITCODE = $previousExit
 if ((Get-FileHash -LiteralPath $exe).Hash -ne $sha) { throw 'Изменён исходный EXE.' }
 'PASS  Исходная сборка не изменилась'
