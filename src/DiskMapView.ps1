@@ -1,4 +1,4 @@
-function Get-MapTiles($Entries, [Drawing.Rectangle]$Bounds) {
+﻿function Get-MapTiles($Entries, [Drawing.Rectangle]$Bounds) {
     if ($Entries.Count -eq 0 -or $Bounds.Width -lt 2 -or $Bounds.Height -lt 2) { return }
     if ($Entries.Count -eq 1) {
         [pscustomobject]@{ Entry = $Entries[0]; Bounds = $Bounds }

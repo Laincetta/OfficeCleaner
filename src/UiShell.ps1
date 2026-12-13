@@ -1,11 +1,11 @@
-function Get-UiColor($Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
+﻿function Get-UiColor($Hex) { [Drawing.ColorTranslator]::FromHtml($Hex) }
 
 $theme = @{
-    Canvas = Get-UiColor '#f3f6fb'; Surface = [Drawing.Color]::White; Line = Get-UiColor '#cbd5e3'
-    Text = Get-UiColor '#16243a'; Muted = Get-UiColor '#435570'; Tint = Get-UiColor '#e8effb'
-    Accent = Get-UiColor '#224fbe'; Danger = Get-UiColor '#a1263d'
-    Nav = Get-UiColor '#12223b'; NavText = Get-UiColor '#e9effa'; NavMuted = Get-UiColor '#bdcce0'
-    NavActive = Get-UiColor '#304b77'; Hero = Get-UiColor '#19345e'
+    Canvas = Get-UiColor '#f4f7f8'; Surface = [Drawing.Color]::White; Line = Get-UiColor '#b9cbce'
+    Text = Get-UiColor '#122d3b'; Muted = Get-UiColor '#395365'; Tint = Get-UiColor '#e1f1ef'
+    Accent = Get-UiColor '#006263'; Danger = Get-UiColor '#a1263d'
+    Nav = Get-UiColor '#102b3c'; NavText = Get-UiColor '#f4fcff'; NavMuted = Get-UiColor '#bfd8e2'
+    NavActive = Get-UiColor '#126263'; Hero = Get-UiColor '#154355'
     OnAccent = [Drawing.Color]::White
 }
 $highContrast = [Windows.Forms.SystemInformation]::HighContrast
@@ -17,8 +17,8 @@ if ($highContrast) {
 }
 
 $fonts = @{
-    Body = [Drawing.Font]::new('Segoe UI', [single]10)
-    Small = [Drawing.Font]::new('Segoe UI', [single]9)
+    Body = [Drawing.Font]::new('Segoe UI', [single]10.5)
+    Small = [Drawing.Font]::new('Segoe UI', [single]9.5)
     Strong = [Drawing.Font]::new('Segoe UI', [single]10, [Drawing.FontStyle]::Bold)
     Card = [Drawing.Font]::new('Segoe UI', [single]14, [Drawing.FontStyle]::Bold)
     Heading = [Drawing.Font]::new('Segoe UI', [single]22, [Drawing.FontStyle]::Bold)
@@ -33,6 +33,18 @@ function New-UiLabel($Text, $Font, $Color, [int]$Height = 0) {
     if ($Height) { $label.Height = $Height }
     $label.UseMnemonic = $false
     $label
+}
+
+# Use the actual font metrics. Display scaling and Windows text size can differ.
+function Get-UiTextSize($Label, [int]$Width = 0) {
+    $flags = [Windows.Forms.TextFormatFlags]::NoPrefix
+    if ($Width -gt 0) {
+        $flags = $flags -bor [Windows.Forms.TextFormatFlags]::WordBreak
+    } else {
+        $flags = $flags -bor [Windows.Forms.TextFormatFlags]::SingleLine
+        $Width = 32767
+    }
+    return [Windows.Forms.TextRenderer]::MeasureText($Label.Text, $Label.Font, [Drawing.Size]::new($Width, 32767), $flags)
 }
 
 function New-StyledButton($Text, $Action, $Kind = 'Secondary') {
@@ -64,7 +76,8 @@ function New-StyledButton($Text, $Action, $Kind = 'Secondary') {
 }
 
 $form = [Windows.Forms.Form]::new()
-$form.Text = 'Офисная чистка'
+$form.Text = 'Аудит-Консалтинг  ·  OfficeCleaner 1.1.2  ·  FMT'
+$form.KeyPreview = $true
 $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $form.ClientSize = [Drawing.Size]::new([Math]::Min(1200, $screen.Width - 32), [Math]::Min(740, $screen.Height - 60))
 $form.MinimumSize = [Drawing.Size]::new([Math]::Min(900, $form.Width), [Math]::Min(620, $form.Height))
@@ -75,14 +88,18 @@ $form.BackColor = $theme.Canvas
 
 $sidebar = [Windows.Forms.Panel]::new()
 $sidebar.Dock = 'Left'
-$sidebar.Width = 202
+$sidebar.Width = 220
 $sidebar.BackColor = $theme.Nav
 $brand = [Windows.Forms.Panel]::new()
 $brand.Dock = 'Top'
-$brand.Height = 85
+$brand.Height = 91
 $brand.Padding = [Windows.Forms.Padding]::new(16, 16, 12, 0)
-$brandTitle = New-UiLabel 'Офисная чистка' $fonts.Card $theme.NavText 28
-$brandCaption = New-UiLabel 'Утилита для Windows' $fonts.Small $theme.NavMuted 23
+$brandTitle = New-UiLabel 'Аудит-Консалтинг' $fonts.Card $theme.NavText 31
+$brandCaption = New-UiLabel 'OfficeCleaner    /    FMT' $fonts.Strong $theme.NavMuted 25
+$sidebar.Width = [Math]::Max($sidebar.Width, (Get-UiTextSize $brandTitle).Width + $brand.Padding.Horizontal + 4)
+$brandTitle.Height = [Math]::Max(31, $fonts.Card.Height + 4)
+$brandCaption.Height = [Math]::Max(25, $fonts.Strong.Height + 3)
+$brand.Height = [Math]::Max(91, $brandTitle.Height + $brandCaption.Height + $brand.Padding.Vertical + 8)
 $brand.Controls.AddRange(@($brandCaption, $brandTitle))
 
 $nav = [Windows.Forms.FlowLayoutPanel]::new()
@@ -90,6 +107,7 @@ $nav.Dock = 'Fill'
 $nav.FlowDirection = 'TopDown'
 $nav.WrapContents = $false
 $nav.AutoScroll = $true
+$nav.AccessibleName = 'Разделы программы'
 $nav.Padding = [Windows.Forms.Padding]::new(10, 0, 10, 0)
 $sidebar.Controls.AddRange(@($nav, $brand))
 
@@ -104,6 +122,7 @@ $cancelMeasure = New-StyledButton 'Отменить замер' { Cancel-Measure
 $cancelMeasure.Dock = 'Right'
 $cancelMeasure.AutoSize = $false
 $cancelMeasure.Width = 158
+$cancelMeasure.Width = [Math]::Max($cancelMeasure.Width, $cancelMeasure.PreferredSize.Width)
 $cancelMeasure.Visible = $false
 $progress = [Windows.Forms.ProgressBar]::new()
 $progress.Dock = 'Top'
@@ -111,11 +130,23 @@ $progress.Height = 5
 $progress.MarqueeAnimationSpeed = 30
 $progress.Visible = $false
 $status = New-UiLabel '' $fonts.Small $theme.Text
+$status.AccessibleName = 'Результат действия'
+$status.AccessibleRole = 'StatusBar'
+$status.AutoEllipsis = $true
 $status.Dock = 'Fill'
 $status.Padding = [Windows.Forms.Padding]::new(0, 4, 12, 0)
 $footer.Controls.AddRange(@($status, $cancelMeasure, $progress))
 $form.Controls.AddRange(@($workspace, $footer, $sidebar))
-$ui = @{ Current = $null; Nav = @{}; Messages = @{} }
+$ui = @{ Current = $null; Nav = @{}; Messages = @{}; Shortcuts = @{} }
+
+function Invoke-PageShortcut([Windows.Forms.KeyEventArgs]$Key) {
+    if ($Key.Modifiers -ne [Windows.Forms.Keys]::Control -or !$nav.Enabled -or !$workspace.Enabled) { return }
+    $number = $Key.KeyValue - [int][Windows.Forms.Keys]::D0
+    if (!$ui.Shortcuts.ContainsKey($number)) { return }
+    $Key.SuppressKeyPress = $true
+    Show-Page $ui.Shortcuts[$number]
+}
+$form.Add_KeyDown({ param($sender, $keyArgs) Invoke-PageShortcut $keyArgs })
 
 function Get-NavLabel($Name) {
     if ($Name -eq 'Почему тормозит?') { return 'Диагностика' }
@@ -147,17 +178,24 @@ function Add-Navigation($View) {
     $button = New-StyledButton (Get-NavLabel $View.Page.Name) { param($sender, $eventArgs) Show-Page $sender.Tag } 'Navigation'
     $button.Tag = $View
     $button.AutoSize = $false
-    $button.Size = [Drawing.Size]::new(161, 34)
+    $available = $sidebar.Width - $nav.Padding.Horizontal - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 3
+    $button.Size = [Drawing.Size]::new($available, [Math]::Max(36, $fonts.Strong.Height + 12))
     $button.MinimumSize = [Drawing.Size]::Empty
     $button.Margin = [Windows.Forms.Padding]::new(0, 0, 0, 3)
     $button.TextAlign = 'MiddleLeft'
+    $number = $ui.Nav.Count + 1
+    if ($number -le 9) {
+        $ui.Shortcuts[$number] = $View
+        $button.AccessibleDescription = "Открыть раздел клавишами Ctrl+$number"
+    }
     $nav.Controls.Add($button)
     $ui.Nav[$View.Page.Name] = $button
 }
 
 function Add-NavCaption($Text) {
     $caption = New-UiLabel $Text $fonts.Small $theme.NavMuted 25
-    $caption.Width = 163
+    $caption.Width = $sidebar.Width - $nav.Padding.Horizontal - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth - 3
+    $caption.Height = [Math]::Max(25, $fonts.Small.Height + 9)
     $caption.Padding = [Windows.Forms.Padding]::new(9, 6, 0, 0)
     $caption.Margin = [Windows.Forms.Padding]::new(0, 4, 0, 2)
     $nav.Controls.Add($caption)
@@ -166,6 +204,7 @@ function Add-NavCaption($Text) {
 function New-PagePanel($Name) {
     $page = [Windows.Forms.Panel]::new()
     $page.Name = $Name
+    $page.AccessibleName = $Name
     $page.Dock = 'Fill'
     $page.Padding = [Windows.Forms.Padding]::new(22, 16, 18, 12)
     $page.Visible = $false
@@ -176,13 +215,18 @@ function New-PagePanel($Name) {
 function New-View($Name, $Hint, $Columns, [switch]$Checkable) {
     $page = New-PagePanel $Name
     $heading = New-UiLabel $Name $fonts.Heading $theme.Text 45
+    $heading.Height = [Math]::Max($heading.Height, $fonts.Heading.Height + 6)
     $hintLabel = New-UiLabel $Hint $fonts.Body $theme.Muted 62
     $hintLabel.Padding = [Windows.Forms.Padding]::new(0, 4, 0, 0)
+    $hintLabel.AutoEllipsis = $true
     $toolbar = [Windows.Forms.FlowLayoutPanel]::new()
     $toolbar.Dock = 'Top'
     $toolbar.AutoSize = $true
     $toolbar.AutoSizeMode = 'GrowAndShrink'
     $list = [Windows.Forms.ListView]::new()
+    $list.AccessibleName = "Результаты раздела $Name"
+    $toolbar.TabIndex = 0
+    $list.TabIndex = 1
     $list.Dock = 'Fill'
     $list.View = 'Details'
     $list.FullRowSelect = $true

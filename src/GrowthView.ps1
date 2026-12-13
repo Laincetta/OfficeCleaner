@@ -1,4 +1,4 @@
-function Show-GrowthResult($Result) {
+﻿function Show-GrowthResult($Result) {
     $growth.State = $Result
     $growthReasons.Enabled = $true
     $growth.List.BeginUpdate()

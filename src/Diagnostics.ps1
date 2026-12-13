@@ -1,4 +1,4 @@
-function Get-PerformanceSample {
+﻿function Get-PerformanceSample {
     $properties = @('IDProcess', 'Name', 'ElapsedTime', 'PercentProcessorTime', 'IODataBytesPersec', 'WorkingSet', 'Timestamp_Sys100NS')
     $raw = @(Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property $properties -OperationTimeoutSec 5)
     $processes = @{}

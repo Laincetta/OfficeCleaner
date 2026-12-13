@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $portable = 'OfficeCleanerHost' -as [type]
 if ($portable) {
     $profileDirectory = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OfficeCleaner'
@@ -8,6 +8,7 @@ if ($portable) {
     $appPath = [IO.Path]::GetDirectoryName($env:OFFICE_CLEANER_SCRIPT)
     $profilePath = Join-Path $appPath 'ProtectedFolders.txt'
     $nativePath = Join-Path $appPath 'SafeFile.cs'
+    if (-not ('OfficeCleanerFile' -as [type])) { Add-Type -LiteralPath $nativePath }
 }
 
 function Read-OfficeAsset($Name) {
@@ -47,6 +48,7 @@ $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 150
 
 function Start-Operation($Message, $Command, $Arguments, $OnResult, $Context, [int]$MeasurementSeconds = 0, $ProgressLabel = 'Замер нагрузки') {
+    if ($portable -and [OfficeCleanerHost]::IsSelfTest) { throw 'Запуск операций во время самопроверки запрещён.' }
     if ($null -ne $script:worker) { return }
     $status.Text = $Message
     Set-UiBusy $true $MeasurementSeconds
@@ -137,11 +139,13 @@ $memory = New-View 'ОЗУ' 'Рабочий набор — физическая 
 $diagnostics = New-View 'Почему тормозит?' 'Замер на 60 секунд. ЦП — доля от мощности всего процессора. Ввод-вывод включает диск, сеть и устройства. ОЗУ — рабочий набор.' @(@('Процесс',155),@('PID',58),@('ЦП сред. / пик',115),@('Ввод-вывод ср. / пик',175),@('ОЗУ ср. / пик',160),@('Характер нагрузки',230))
 $startup = New-View 'Автозагрузка' 'Список справочный и не показывает состояние переключателей. Отключайте только знакомые приложения в Windows; не трогайте VPN, антивирус и офисные агенты.' @(@('Запись',245),@('Расположение',335),@('Команда',640))
 $report = New-View 'Отчёт' 'Журнал последней очистки хранится до закрытия программы. Изменение свободного места может включать параллельную работу Windows и других программ.' @(@('Результат',130),@('Путь',545),@('Подробности',590))
-$cleanupState = @{ Reasons = @(); Loading = $false; Checked = 0; Bytes = [long]0 }
+$cleanupState = @{ Reasons = @(); Loading = $false; Checked = 0; Bytes = [long]0; ProfileKey = ''; ProfileText = '' }
 $reportState = @{ Reasons = @() }
 $deepState = @{ Reasons = @(); Groups = @() }
 
 function Start-CleanupScan {
+    $cleanupState.ProfileKey = ''
+    $cleanupState.ProfileText = ''
     Reset-CleanupSelection
     $cleanup.List.Items.Clear()
     $planButton.Enabled = $false
@@ -150,6 +154,8 @@ function Start-CleanupScan {
     Start-Operation 'Ищу временные файлы и кэш…' 'Find-CleanupCandidates $first $second' @($profilePath, $nativePath) {
         param($output)
         $result = $output[0]
+        $cleanupState.ProfileKey = $result.ProfileKey
+        $cleanupState.ProfileText = $result.ProfileText
         $cleanupState.Reasons = $result.Reasons
         $cleanupReasons.Enabled = $true
         $cache = [long]0; $temp = [long]0
@@ -177,8 +183,9 @@ function Update-CleanupSelection {
     $selectionSummary.Text = "Выбрано: $($cleanupState.Checked) · $(Format-Size $cleanupState.Bytes)"
     $deleteButton.Enabled = $cleanupState.Checked -gt 0
     if (-not $highContrast) {
-        $deleteButton.BackColor = if ($cleanupState.Checked -gt 0) { $theme.Danger } else { $theme.Surface }
+        $deleteButton.BackColor = if ($cleanupState.Checked -gt 0) { $theme.Accent } else { $theme.Surface }
     }
+    $clearSelection.Enabled = $cleanupState.Checked -gt 0
 }
 
 function Reset-CleanupSelection {
@@ -206,22 +213,39 @@ $planButton = New-Action $cleanup 'Отметить только кэш' {
         }
     } finally { $cleanupState.Loading = $false }
     Update-CleanupSelection
-    $cleanup.Hint.Text = 'План отметил только кэш Direct3D. Проверьте галочки, затем нажмите «Проверить и удалить…».'
+    $cleanup.Hint.Text = 'Отмечен кэш Direct3D. Нажмите «Предпросмотр», чтобы проверить список и полные пути.'
     $status.Text = 'Отмечен только старый кэш Direct3D. Ничего не удалено.'
 }
 $planButton.Enabled = $false
-$deleteButton = New-StyledButton 'Проверить и удалить…' {
+$clearSelection = New-StyledButton 'Снять отметки' {
+    $cleanupState.Loading = $true
+    try {
+        foreach ($row in $cleanup.List.Items) { $row.Checked = $false }
+        Reset-CleanupSelection
+    } finally { $cleanupState.Loading = $false }
+    $status.Text = 'Все отметки сняты. Файлы остались на месте.'
+}
+$clearSelection.Enabled = $false
+$clearSelection.Dock = 'Right'
+$deleteButton = New-StyledButton 'Предпросмотр' {
     $selection = @($cleanup.List.CheckedItems | ForEach-Object { $_.Tag })
     if (-not $selection.Count) { $status.Text = 'Сначала отметьте нужные строки.'; return }
     $size = [long]($selection | Measure-Object -Property Bytes -Sum).Sum
-    if (-not (Confirm-FileCleanup $selection $size)) { return }
+    if (-not $cleanupState.ProfileKey -or -not $cleanupState.ProfileText) {
+        $status.Text = 'Профиль защиты не проверен. Проверьте файлы заново.'
+        return
+    }
+    if (-not (Confirm-FileCleanup $selection $size $cleanupState.ProfileText)) {
+        $status.Text = 'Файлы остались на месте. Можно изменить выбор или снять все отметки.'
+        return
+    }
     $cleanup.List.Items.Clear()
     Reset-CleanupSelection
     $planButton.Enabled = $false
     $cleanup.Hint.Text = 'Проверка завершена. Для нового списка нажмите «Проверить файлы».'
     $report.List.Items.Clear()
     $reportReasons.Enabled = $false
-    Start-Operation 'Проверяю и удаляю только отмеченные файлы…' 'Clear-SelectedFiles $first $second $third' @(,$selection; $profilePath; $nativePath) {
+    Start-Operation 'Проверяю и удаляю только отмеченные файлы…' 'Clear-SelectedFiles $first $second $third $fourth' @(,$selection; $profilePath; $nativePath; $cleanupState.ProfileKey) {
         param($output)
         $result = $output[0]
         $reportState.Reasons = $result.Reasons
@@ -237,7 +261,7 @@ $deleteButton = New-StyledButton 'Проверить и удалить…' {
         Show-Page $report
         $status.Text = 'Готово. Список показывает, что удалено и что осталось.'
     }
-} 'Danger'
+} 'Primary'
 $deleteButton.Enabled = $false
 if (-not $highContrast) { $deleteButton.BackColor = $theme.Surface }
 $selectionBar = [Windows.Forms.Panel]::new()
@@ -249,7 +273,7 @@ $deleteButton.Dock = 'Right'
 $selectionSummary = New-UiLabel 'Выбрано: 0 · 0 байт' $fonts.Strong $theme.Text
 $selectionSummary.Dock = 'Fill'
 $selectionSummary.TextAlign = 'MiddleLeft'
-$selectionBar.Controls.AddRange(@($selectionSummary, $deleteButton))
+$selectionBar.Controls.AddRange(@($selectionSummary, $clearSelection, $deleteButton))
 $cleanup.Page.Controls.Add($selectionBar)
 $cleanup.Page.Controls.SetChildIndex($selectionBar, 1)
 $cleanupReasons = New-Action $cleanup 'Почему пропущено?' { Show-ScanReasons $cleanupState.Reasons }
@@ -257,19 +281,34 @@ $cleanupReasons.Enabled = $false
 $reportReasons = New-Action $report 'Почему пропущено?' { Show-ScanReasons $reportState.Reasons }
 $reportReasons.Enabled = $false
 [void](New-Action $cleanup 'Память Windows' { Open-WindowsSettings 'storagesense' })
-[void](New-Action $cleanup 'Профиль защиты' {
-    try {
-        if ($portable -and -not [IO.File]::Exists($profilePath)) {
-            [void][IO.Directory]::CreateDirectory($profileDirectory)
-            $profileStream = [IO.File]::Open($profilePath, 'CreateNew', 'Write', 'None')
-            try {
-                $defaultProfile = [Text.Encoding]::UTF8.GetBytes((Read-OfficeAsset 'ProtectedFolders.txt'))
-                $profileStream.Write($defaultProfile, 0, $defaultProfile.Length)
-            } finally { $profileStream.Dispose() }
+function Open-ProtectionProfile {
+    if ($portable -and [OfficeCleanerHost]::IsSelfTest) { throw 'Изменение профиля во время самопроверки запрещено.' }
+    # Load the same path and file checks used by workers into this local scope only.
+    . ([scriptblock]::Create($core))
+    $folder = [IO.Path]::GetDirectoryName($profilePath)
+    if ($portable) {
+        Test-PlainLocalPath ([IO.Path]::GetDirectoryName($folder))
+        if (-not [IO.Directory]::Exists($folder)) {
+            [void][IO.Directory]::CreateDirectory($folder)
         }
-        Start-Process notepad.exe -ArgumentList ('"' + $profilePath + '"')
     }
-    catch { $status.Text = $_.Exception.Message }
+    Test-PlainLocalPath $folder
+    [OfficeCleanerFile]::CheckProtectedLocation($folder)
+    if ($portable -and -not [IO.File]::Exists($profilePath)) {
+        $defaultProfile = [Text.Encoding]::UTF8.GetBytes((Read-OfficeAsset 'ProtectedFolders.txt'))
+        $profileStream = [IO.File]::Open($profilePath, 'CreateNew', 'Write', 'None')
+        try {
+            $profileStream.Write($defaultProfile, 0, $defaultProfile.Length)
+        } finally { $profileStream.Dispose() }
+    }
+    # The editor may save through an existing link. Reject both reparse points
+    # and files with more than one hard link before handing it the path.
+    [void](Get-OfficeManagedHash $profilePath)
+    Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'notepad.exe') -ArgumentList ('"' + $profilePath + '"')
+}
+[void](New-Action $cleanup 'Профиль защиты' {
+    try { Open-ProtectionProfile }
+    catch { $status.Text = 'Не удалось безопасно открыть профиль защиты. Проверьте путь и права доступа. ' + $_.Exception.Message }
 })
 
 function Start-DeepScan($root, [bool]$FindDuplicates) {
@@ -313,7 +352,7 @@ $deepReasons.Enabled = $false
         $status.Text = "Показано процессов: $($output.Count). Программа не завершает процессы и не сбрасывает кэш ОЗУ."
     }
 })
-[void](New-Action $memory 'Диспетчер задач' { Start-Process taskmgr.exe })
+[void](New-Action $memory 'Диспетчер задач' { Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'taskmgr.exe') })
 
 function Format-Rate([double]$BytesPerSecond) {
     return "$(Format-Size ([long]$BytesPerSecond))/с"
@@ -360,7 +399,7 @@ $diagnosticState = @{ Result = $null }
     } -MeasurementSeconds 60
 } 'Primary')
 [void](New-Action $diagnostics 'Монитор ресурсов' {
-    try { Start-Process resmon.exe }
+    try { Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'resmon.exe') }
     catch { $status.Text = 'Не удалось открыть монитор ресурсов: ' + $_.Exception.Message }
 })
 $rank = [Windows.Forms.ComboBox]::new()
@@ -392,7 +431,13 @@ Add-NavCaption 'ИНСТРУМЕНТЫ'
 foreach ($view in @($growth, $deep, $memory, $startup, $report)) { Add-Navigation $view }
 Show-Page $dashboard
 
-try { [void]$form.ShowDialog() } finally {
+try {
+    if ($portable -and [OfficeCleanerHost]::IsSelfTest) {
+        . ([scriptblock]::Create((Read-OfficeAsset 'SelfTest.ps1')))
+    } else {
+        [void]$form.ShowDialog()
+    }
+} finally {
     $timer.Dispose()
     $mapTips.Dispose()
     if ($portable) { $form.Icon.Dispose() }

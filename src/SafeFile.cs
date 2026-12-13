@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -9,6 +9,27 @@ using Microsoft.Win32.SafeHandles;
 
 public static class OfficeCleanerFile
 {
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(ref Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    public static string DownloadsPath()
+    {
+        Guid downloads = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        const uint DontVerify = 0x4000; // Resolve the current location without creating or opening the folder.
+        IntPtr path = IntPtr.Zero;
+        try
+        {
+            int result = SHGetKnownFolderPath(ref downloads, DontVerify, IntPtr.Zero, out path);
+            if (result != 0 || path == IntPtr.Zero)
+                throw new InvalidOperationException("Не удалось определить путь к папке загрузок.");
+            return Marshal.PtrToStringUni(path);
+        }
+        finally
+        {
+            if (path != IntPtr.Zero) Marshal.FreeCoTaskMem(path);
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct FileInfo
     {
@@ -43,7 +64,7 @@ public static class OfficeCleanerFile
         if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception();
         if ((info.Attributes & ExcludedAttributes) != 0 || info.Links != 1)
             throw new InvalidOperationException("Protected or linked file.");
-        if (Combine(info.WriteHigh, info.WriteLow) >= cutoff)
+        if (info.Creation <= 0 || info.Creation >= cutoff || Combine(info.WriteHigh, info.WriteLow) >= cutoff)
             throw new InvalidOperationException("File changed since scanning.");
         CheckResolvedPath(handle, path);
         return String.Format(CultureInfo.InvariantCulture, "{0}:{1}:{2}:{3}:{4}:{5}", info.Volume,
@@ -59,18 +80,66 @@ public static class OfficeCleanerFile
             throw new InvalidOperationException("Resolved path differs from the selected path.");
     }
 
-    public static string HashCopy(string path, long expectedLength, long expectedWrite)
+    public static void CheckProtectedLocation(string path)
     {
-        using (var handle = CreateFile(path, ReadData, 1, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero))
+        const uint BackupSemantics = 0x02000000; // Also open directory handles, for metadata only.
+        using (var handle = CreateFile(path, ReadAttributes, 7, IntPtr.Zero, OpenExisting,
+                                       OpenReparsePoint | BackupSemantics, IntPtr.Zero))
         {
             if (handle.IsInvalid) throw new Win32Exception();
             FileInfo info;
             if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception();
-            if ((info.Attributes & (ExcludedAttributes & ~0x1u)) != 0 || info.Links != 1)
-                throw new InvalidOperationException("Protected or linked file.");
+            if ((info.Attributes & 0x400) != 0) throw new InvalidOperationException("Protected or linked file.");
+            CheckResolvedPath(handle, path);
+        }
+    }
+
+    private static FileInfo CheckForRead(SafeFileHandle handle, string path)
+    {
+        if (handle.IsInvalid) throw new Win32Exception();
+        FileInfo info;
+        if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception();
+        if ((info.Attributes & (ExcludedAttributes & ~0x1u)) != 0 || info.Links != 1)
+            throw new InvalidOperationException("Protected or linked file.");
+        CheckResolvedPath(handle, path);
+        return info;
+    }
+
+    // Open once, with read sharing only. Decode this same checked file, never
+    // a second lookup by name. Keep a possible UTF-8 BOM for the caller's hash.
+    public static string ReadSettings(string path, int maxBytes)
+    {
+        if (maxBytes < 1 || maxBytes > 32 * 1024 * 1024)
+            throw new ArgumentOutOfRangeException("maxBytes");
+        using (var handle = CreateFile(path, ReadData, 1, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero))
+        {
+            FileInfo info = CheckForRead(handle, path);
+            long length = Combine(info.SizeHigh, info.SizeLow);
+            if (length < 0 || length > maxBytes)
+                throw new InvalidDataException("Settings file is too large.");
+            using (var stream = new FileStream(handle, FileAccess.Read))
+            {
+                byte[] data = new byte[(int)length];
+                int offset = 0;
+                while (offset < data.Length)
+                {
+                    int read = stream.Read(data, offset, data.Length - offset);
+                    if (read == 0) throw new EndOfStreamException();
+                    offset += read;
+                }
+                if (stream.ReadByte() != -1) throw new InvalidDataException("File changed since scanning.");
+                return new UTF8Encoding(false, true).GetString(data);
+            }
+        }
+    }
+
+    public static string HashCopy(string path, long expectedLength, long expectedWrite)
+    {
+        using (var handle = CreateFile(path, ReadData, 1, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero))
+        {
+            FileInfo info = CheckForRead(handle, path);
             if (Combine(info.WriteHigh, info.WriteLow) != expectedWrite || Combine(info.SizeHigh, info.SizeLow) != expectedLength)
                 throw new InvalidOperationException("File changed since scanning.");
-            CheckResolvedPath(handle, path);
             using (var stream = new FileStream(handle, FileAccess.Read))
             using (var hash = SHA256.Create())
                 return Convert.ToBase64String(hash.ComputeHash(stream));

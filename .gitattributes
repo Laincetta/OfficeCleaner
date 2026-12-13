@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.ps1 text eol=lf
+*.cs text eol=lf
+*.manifest text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
