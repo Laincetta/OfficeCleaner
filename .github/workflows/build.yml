@@ -1,9 +1,8 @@
-name: Build portable OfficeCleaner
+name: OfficeCleaner release checks
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -11,26 +10,42 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-2022
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - name: Check out source
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           persist-credentials: false
-      - name: Build the portable executable
+      - name: Check Windows PowerShell 5.1 compatibility
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Path dist | Out-Null
-          .\Build-Portable.ps1 -OutputPath (Join-Path $PWD.Path 'dist\OfficeCleaner.exe')
-      - name: Verify the GUI build
+          $ErrorActionPreference = 'Stop'
+          foreach ($script in (Get-ChildItem src,tests,qa -Filter '*.ps1' -File -Recurse)) {
+            $issues = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$null,[ref]$issues)
+            if ($issues.Count) { throw "$($script.Name) $($issues[0].Message)" }
+          }
+          .\tests\Safety.Tests.ps1
+          .\tests\History.Tests.ps1
+          .\src\Test-Preview.ps1
+      - name: Build, inspect resources and test release gates
+        shell: pwsh
+        run: .\Build.ps1
+      - name: Check the packaged UI on synthetic data
         shell: pwsh
         run: |
-          .\Verify-Portable.ps1 -Path .\dist\OfficeCleaner.exe
-      - name: Upload the unsigned executable
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
-        with:
-          name: OfficeCleaner-unsigned
-          path: dist/OfficeCleaner.exe
-          if-no-files-found: error
+          $exe = Join-Path $PWD 'candidate\OfficeCleaner.exe'
+          $sha = [IO.File]::ReadAllText((Join-Path $PWD 'candidate\SHA256.txt')).Trim()
+          if ((Get-FileHash -LiteralPath $exe).Hash -cne $sha) { throw 'Binary changed' }
+          $process = Start-Process -FilePath $exe -ArgumentList '--self-test' -WindowStyle Hidden -PassThru
+          try {
+            if (!$process.WaitForExit(45000)) { $process.Kill(); throw 'Self-test timeout' }
+            if ($process.ExitCode -ne 0) { throw "Self-test exit code $($process.ExitCode)" }
+          } finally { $process.Dispose() }
+          "Passed packaged self-test. Candidate SHA-256: $sha" >> $env:GITHUB_STEP_SUMMARY

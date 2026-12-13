@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 function Test-InFolder($Path, $Folder) {
     $prefix = $Folder.TrimEnd('\')
@@ -10,22 +10,94 @@ function Test-Protected($Path, $Folders) {
     return $false
 }
 
-function Get-ProtectedFolders($ProfilePath) {
-    $homePath = [Environment]::GetFolderPath('UserProfile')
-    $localPath = [Environment]::GetFolderPath('LocalApplicationData')
-    $paths = @('MyDocuments', 'DesktopDirectory', 'MyPictures', 'MyMusic', 'MyVideos' | ForEach-Object { [Environment]::GetFolderPath($_) })
-    $paths += @((Join-Path $homePath 'Downloads'), (Join-Path $homePath 'OneDrive'), (Join-Path $localPath 'Google\Chrome\User Data'), (Join-Path $localPath 'Microsoft\Edge\User Data'), (Join-Path $localPath 'Mozilla\Firefox'), (Join-Path $localPath 'Microsoft\Outlook'), $env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)
-    $profileLines = if (Test-Path -LiteralPath $ProfilePath) { [IO.File]::ReadAllLines($ProfilePath) }
-                    elseif ('OfficeCleanerHost' -as [type]) { [OfficeCleanerHost]::ReadAsset('ProtectedFolders.txt') -split '\r?\n' }
-    if ($profileLines) {
-        foreach ($line in $profileLines) {
-            $value = [Environment]::ExpandEnvironmentVariables($line.Trim())
-            if (-not $value -or $value.StartsWith('#')) { continue }
-            if ($value -notmatch '^[A-Za-z]:\\' -or $value.Contains('%') -or $value.Substring(2).IndexOfAny([char[]]'*?:') -ge 0) { throw "Некорректный путь в профиле: $value" }
-            $paths += $value
+function ConvertFrom-ProtectionLines([string[]]$Lines) {
+    $number = 0
+    foreach ($line in $Lines) {
+        $number++
+        $text = $line.Trim()
+        if (-not $text -or $text.StartsWith('#')) { continue }
+        $value = [Environment]::ExpandEnvironmentVariables($text)
+        if ($value -notmatch '^[A-Za-z]:\\' -or $value.Contains('%') -or
+            $value.Substring(2) -match '[\x00-\x1f*?:"<>|/]|[. ](?:\\|$)|\\\\') {
+            throw "Проверьте строку $number в профиле защиты. Нужен полный путь на локальном диске."
+        }
+        $full = [IO.Path]::GetFullPath($value)
+        if ($full.Length -gt 3) { $full.TrimEnd('\') } else { $full }
+    }
+}
+
+function Get-ProtectionState($ProfilePath) {
+    $option = [Environment+SpecialFolderOption]::DoNotVerify
+    $homePath = [Environment]::GetFolderPath('UserProfile', $option)
+    $localPath = [Environment]::GetFolderPath('LocalApplicationData', $option)
+    $roaming = [Environment]::GetFolderPath('ApplicationData', $option)
+    if (-not $homePath -or -not $roaming -or $localPath -notmatch '^[A-Za-z]:\\') {
+        throw 'Не удалось определить пути профиля Windows. Проверка остановлена.'
+    }
+    $paths = @()
+    foreach ($name in 'MyDocuments', 'DesktopDirectory', 'MyPictures', 'MyMusic', 'MyVideos', 'Downloads') {
+        $location = if ($name -eq 'Downloads') { [OfficeCleanerFile]::DownloadsPath() }
+                    else { [Environment]::GetFolderPath($name, $option) }
+        if ($location -notmatch '^(?:[A-Za-z]:\\|\\\\[^\\]+\\[^\\]+)') {
+            throw "Windows не вернула расположение личной папки ($name). Проверка остановлена."
+        }
+        # UNC locations cannot be selected by the local-only scanner.
+        if ($location -match '^[A-Za-z]:\\') { $paths += $location }
+    }
+    foreach ($name in 'Downloads','Documents','Desktop','Pictures','Music','Videos','OneDrive') {
+        $paths += [IO.Path]::Combine($homePath, $name)
+    }
+    foreach ($name in 'Google\Chrome\User Data','Microsoft\Edge\User Data','Mozilla\Firefox','Microsoft\Outlook') {
+        $paths += [IO.Path]::Combine($localPath, $name)
+    }
+    foreach ($name in 'Mozilla\Firefox','Microsoft\Outlook') {
+        $paths += [IO.Path]::Combine($roaming, $name)
+    }
+    $paths += @($env:OneDrive, $env:OneDriveCommercial, $env:OneDriveConsumer)
+    $builtIn = $false
+    try {
+        Test-PlainLocalPath $ProfilePath
+        $profileText = [OfficeCleanerFile]::ReadSettings($ProfilePath, 1MB)
+        $profileLines = $profileText.TrimStart([char]0xfeff) -split '\r\n?|\n'
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        if (-not ('OfficeCleanerHost' -as [type])) { throw 'Профиль защиты не найден. Проверка остановлена.' }
+        $builtIn = $true
+        $profileLines = [OfficeCleanerHost]::ReadAsset('ProtectedFolders.txt') -split '\r?\n'
+    } catch {
+        throw 'Проверьте профиль защиты. Нужен локальный файл UTF-8 до 1 МБ без ссылок.'
+    }
+    $extra = @(ConvertFrom-ProtectionLines $profileLines)
+    foreach ($path in $extra) {
+        try {
+            Test-PlainLocalPath $path
+            [OfficeCleanerFile]::CheckProtectedLocation($path)
+        } catch {
+            throw "Не удалось проверить исключение «$path». Проверьте путь в профиле защиты."
         }
     }
-    foreach ($path in $paths) { if ($path -match '^[A-Za-z]:\\') { [IO.Path]::GetFullPath($path).TrimEnd('\') } }
+    $paths += $extra
+    $folders = @(foreach ($path in $paths) {
+        if ($path -match '^[A-Za-z]:\\') { [IO.Path]::GetFullPath($path).TrimEnd('\') }
+    })
+    $source = if ($builtIn) { 'Встроенный профиль' } else { 'Профиль этого ПК' }
+    $description = "$source. Дополнительных исключений — $($extra.Count)."
+    if ($builtIn) { $description += ' Настройки с другого ПК не переносятся.' }
+    else { $description += " Файл — $ProfilePath" }
+    [pscustomobject]@{
+        Paths = $folders
+        Description = $description
+        Key = (@($source, $ProfilePath) + $folders) -join [Environment]::NewLine
+    }
+}
+
+function Assert-ProtectionUnchanged([string]$ExpectedKey, [string]$ActualKey) {
+    if (-not $ExpectedKey -or -not [string]::Equals($ExpectedKey, $ActualKey, [StringComparison]::Ordinal)) {
+        throw 'Профиль защиты или пути Windows изменились. Удаление отменено. Проверьте файлы заново.'
+    }
+}
+
+function Get-ProtectedFolders($ProfilePath) {
+    (Get-ProtectionState $ProfilePath).Paths
 }
 
 function Get-CleanupRules {
@@ -109,7 +181,7 @@ function Read-LocalTree($Root, $Protected, $Clock, [int]$Seconds = 20, $Reasons)
                         continue
                     }
                     if ($entry -is [IO.DirectoryInfo]) { $pending.Push($entry); continue }
-                    $files.Add([pscustomobject]@{ Path = $entry.FullName; Bytes = $entry.Length; Modified = $entry.LastWriteTimeUtc; Extension = $entry.Extension })
+                    $files.Add([pscustomobject]@{ Path = $entry.FullName; Bytes = $entry.Length; Created = $entry.CreationTimeUtc; Modified = $entry.LastWriteTimeUtc; Extension = $entry.Extension })
                 } catch {
                     $skipped++; Add-ScanReason $Reasons (Get-SkipReason $_.Exception) $entry.FullName
                     [void]$incomplete.Add((Get-TopFolder $entry.FullName $Root))
@@ -133,7 +205,8 @@ function Initialize-NativeFile($NativePath) {
 
 function Find-CleanupCandidates($ProfilePath, $NativePath) {
     Initialize-NativeFile $NativePath
-    $protected = @(Get-ProtectedFolders $ProfilePath)
+    $profileState = Get-ProtectionState $ProfilePath
+    $protected = $profileState.Paths
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $cutoff = [DateTime]::UtcNow.AddDays(-7)
     $candidates = [Collections.Generic.List[object]]::new()
@@ -150,7 +223,7 @@ function Find-CleanupCandidates($ProfilePath, $NativePath) {
         $skipped += $tree.Skipped; $guarded += $tree.Guarded; $partial = $partial -or $tree.Partial
         foreach ($file in $tree.Files) {
             if ($file.Extension -notin $rule.Extensions) { $guarded++; Add-ScanReason $reasons 'Расширение не входит в правила очистки' $file.Path; continue }
-            if ($file.Modified -ge $cutoff) { $guarded++; Add-ScanReason $reasons 'Файл изменялся в последние 7 дней' $file.Path; continue }
+            if ($file.Created -ge $cutoff -or $file.Modified -ge $cutoff) { $guarded++; Add-ScanReason $reasons 'Файл создан или изменён в последние 7 дней' $file.Path; continue }
             if ($clock.Elapsed.TotalSeconds -ge 25 -or $candidates.Count -ge 5000) {
                 $partial = $true; Add-ScanReason $reasons 'Достигнут лимит отбора' $rule.Root; break
             }
@@ -160,12 +233,14 @@ function Find-CleanupCandidates($ProfilePath, $NativePath) {
             } catch { $skipped++; Add-ScanReason $reasons (Get-SkipReason $_.Exception) $file.Path }
         }
     }
-    [pscustomobject]@{ Files = $candidates; Skipped = $skipped; Guarded = $guarded; Partial = $partial; Warnings = $warnings; Reasons = @($reasons.Values) }
+    [pscustomobject]@{ Files = $candidates; Skipped = $skipped; Guarded = $guarded; Partial = $partial; Warnings = $warnings; Reasons = @($reasons.Values); ProfileKey = $profileState.Key; ProfileText = $profileState.Description }
 }
 
-function Clear-SelectedFiles($Selection, $ProfilePath, $NativePath) {
+function Clear-SelectedFiles($Selection, $ProfilePath, $NativePath, [string]$ExpectedProfileKey) {
     Initialize-NativeFile $NativePath
-    $protected = @(Get-ProtectedFolders $ProfilePath)
+    $profileState = Get-ProtectionState $ProfilePath
+    Assert-ProtectionUnchanged $ExpectedProfileKey $profileState.Key
+    $protected = $profileState.Paths
     $rules = Get-CleanupRules
     $cutoff = [DateTime]::UtcNow.AddDays(-7).ToFileTimeUtc()
     $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($rules[0].Root))
@@ -260,7 +335,8 @@ function Find-DiskUsage($Root, $ProfilePath, [bool]$FindDuplicates, $NativePath)
     if ($FindDuplicates) { Initialize-NativeFile $NativePath }
     $hashPartial = $false; $hashedBytes = [long]0; $hashSkipped = 0
     :hashing foreach ($group in ($byLength.GetEnumerator() | Where-Object { $_.Value.Count -gt 1 } | Sort-Object Key)) {
-        $byHash = @{}
+        # SHA-256 values are Base64, so case variants represent different bytes.
+        $byHash = [Collections.Hashtable]::new([StringComparer]::Ordinal)
         foreach ($file in $group.Value) {
             if ($clock.Elapsed.TotalSeconds -ge 30 -or $hashedBytes + $file.Bytes -gt 512MB) { $hashPartial = $true; break }
             $hashedBytes += $file.Bytes
